@@ -1,0 +1,9 @@
+dist/
+build/
+coverage/
+docs/html/
+node_modules/
+public/mathlive-fonts/
+cmake-build-*/
+package-lock.json
+doxygen.log

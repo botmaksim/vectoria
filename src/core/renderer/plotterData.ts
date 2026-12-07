@@ -1,67 +1,115 @@
 /**
  * @file plotterData.ts
- * @brief Mathematical rendering utilities for explicit complex transformations.
- *
- * Provides global routines for Discrete Fourier Transforms, Voronoi partitions
- * and Delaunay triangulations integrated with the HTML5 Canvas environment.
- * @param t
+ * @brief Mathematical rendering utilities for Discrete Fourier Transforms, Voronoi diagrams, and Delaunay triangulations.
  */
-import type { Camera } from "./camera";
-import { Delaunay } from "d3-delaunay";
 
-const fourierCache = new Map<
-  string,
-  { coeffs: { freq: number; r: number; phase: number }[]; hash: number }
->();
+import { Delaunay } from 'd3-delaunay';
+import type { Point2D } from '../types';
+import type { Camera } from './camera';
 
 /**
- * @brief Approximates and visualizes a shape using epicycles via the Discrete Fourier Transform.
- * @param ctx The 2D rendering context.
- * @param camera Viewport camera state.
- * @param dataList The source collection of coordinates.
- * @param color Stroke and point color.
- * @param width Viewport width.
- * @param height Viewport height.
- * @param time Continuous or discrete time value (t).
- * @param id Unique identifier to cache frequency coefficients.
- * @return Active endpoint vector tracked for rendering traces.
+ * @brief Cached DFT frequency coefficient entry keyed by expression ID.
+ */
+interface FourierCacheEntry {
+  /** @brief Sorted DFT components ordered by descending amplitude. */
+  coeffs: { freq: number; r: number; phase: number }[];
+  /** @brief Checksum of input point coordinates used to detect table edits. */
+  hash: number;
+}
+
+/** @brief Memoized Discrete Fourier Transform coefficients indexed by expression ID. */
+const fourierCache = new Map<string, FourierCacheEntry>();
+
+/**
+ * @brief Clears the internal Fourier coefficient cache (primarily for test isolation).
+ */
+export function clearFourierCache(): void {
+  fourierCache.clear();
+}
+
+/**
+ * @brief Normalizes heterogeneous point items ({x, y} objects or [x, y] tuples) into flat coordinate arrays.
+ * @param dataList Array of point entries.
+ * @returns Flat interleaved numeric array [x0, y0, x1, y1, ...].
+ */
+function processPoints(dataList: unknown[]): number[] {
+  const flatPts: number[] = [];
+  for (const item of dataList) {
+    if (
+      item &&
+      typeof (item as Point2D).x === 'number' &&
+      typeof (item as Point2D).y === 'number'
+    ) {
+      flatPts.push((item as Point2D).x, (item as Point2D).y);
+    } else if (
+      Array.isArray(item) &&
+      item.length >= 2 &&
+      typeof item[0] === 'number' &&
+      typeof item[1] === 'number'
+    ) {
+      flatPts.push(item[0], item[1]);
+    }
+  }
+  return flatPts;
+}
+
+/**
+ * @brief Computes DFT epicycles for a coordinate sequence and renders rotating epicycle circles and vector chain.
+ * @param ctx 2D canvas rendering context.
+ * @param camera Active Camera viewport projection.
+ * @param dataList Ordered point coordinates defining the closed contour.
+ * @param color Endpoint indicator hex color string.
+ * @param width Logical canvas width in CSS pixels.
+ * @param height Logical canvas height in CSS pixels.
+ * @param time Simulation time parameter t.
+ * @param id Unique identifier used to cache computed DFT coefficients.
+ * @returns Final endpoint coordinates {x, y} for optional trace trails, or undefined when empty.
  */
 export function plotFourier(
   ctx: CanvasRenderingContext2D,
   camera: Camera,
-  dataList: any[],
+  dataList: unknown[],
   color: string,
   width: number,
   height: number,
   time: number,
-  id: string,
-) {
-  if (!dataList || dataList.length === 0) return;
+  id: string
+): Point2D | undefined {
+  if (!dataList || dataList.length === 0) return undefined;
 
-  let pts: { x: number; y: number }[] = [];
+  const pts: Point2D[] = [];
   let stateHash = 0;
   for (const item of dataList) {
-    if (item && typeof item.x === "number" && typeof item.y === "number") {
-      pts.push(item);
-      stateHash += (item.x + item.y) * pts.length;
-    } else if (Array.isArray(item) && item.length >= 2) {
+    if (
+      item &&
+      typeof (item as Point2D).x === 'number' &&
+      typeof (item as Point2D).y === 'number'
+    ) {
+      const pt = item as Point2D;
+      pts.push(pt);
+      stateHash += (pt.x + pt.y) * pts.length;
+    } else if (
+      Array.isArray(item) &&
+      item.length >= 2 &&
+      typeof item[0] === 'number' &&
+      typeof item[1] === 'number'
+    ) {
       pts.push({ x: item[0], y: item[1] });
       stateHash += (item[0] + item[1]) * pts.length;
     }
   }
 
   const N = pts.length;
-  if (N === 0) return;
+  if (N === 0) return undefined;
 
-  let cached = fourierCache.get(id);
+  const cached = fourierCache.get(id);
   let coeffs = cached?.coeffs;
-  let cachedHash = cached?.hash;
 
-  if (!coeffs || cachedHash !== stateHash) {
+  if (!coeffs || cached?.hash !== stateHash) {
     coeffs = [];
     for (let k = 0; k < N; k++) {
-      let re = 0,
-        im = 0;
+      let re = 0;
+      let im = 0;
       for (let n = 0; n < N; n++) {
         const angle = (2 * Math.PI * k * n) / N;
         re += pts[n].x * Math.cos(angle) + pts[n].y * Math.sin(angle);
@@ -69,35 +117,32 @@ export function plotFourier(
       }
       re /= N;
       im /= N;
-      const r = Math.sqrt(re * re + im * im);
-      const phase = Math.atan2(im, re);
-      coeffs.push({ freq: k, r, phase });
+      coeffs.push({
+        freq: k,
+        r: Math.hypot(re, im),
+        phase: Math.atan2(im, re),
+      });
     }
-
     coeffs.sort((a, b) => b.r - a.r);
-    fourierCache.set(id, { coeffs, hash: stateHash } as any);
+    fourierCache.set(id, { coeffs, hash: stateHash });
   }
 
   let x = 0;
   let y = 0;
-
   ctx.lineWidth = 1;
-
   const t = (time % 10) / 10;
 
   for (const c of coeffs) {
     const prevX = x;
     const prevY = y;
-
     const angle = c.freq * t * Math.PI * 2 + c.phase;
     x += c.r * Math.cos(angle);
     y += c.r * Math.sin(angle);
 
-    ctx.strokeStyle = `rgba(150, 150, 150, 0.3)`;
+    ctx.strokeStyle = 'rgba(150, 150, 150, 0.3)';
     const c1Sc = camera.mathToScreen(prevX, prevY, width, height);
+    const radSc = camera.mathToScreen(prevX + c.r, prevY, width, height).x - c1Sc.x;
 
-    const radSc =
-      camera.mathToScreen(prevX + c.r, prevY, width, height).x - c1Sc.x;
     if (radSc > 0.5) {
       ctx.beginPath();
       ctx.arc(c1Sc.x, c1Sc.y, radSc, 0, Math.PI * 2);
@@ -121,46 +166,22 @@ export function plotFourier(
 }
 
 /**
- * @brief Flattens structural multi-format data arrays into sequential coordinate arrays.
- * @param dataList Array of mapped point data structures.
- * @return Flattended geometry array for layout algorithms.
- * @param dataList:any
- */
-function processPoints(dataList: any[]) {
-  let flatPts: number[] = [];
-  for (const item of dataList) {
-    if (item && typeof item.x === "number" && typeof item.y === "number") {
-      flatPts.push(item.x, item.y);
-    } else if (Array.isArray(item) && item.length >= 2) {
-      flatPts.push(item[0], item[1]);
-    }
-  }
-  return flatPts;
-}
-
-/**
- * @brief Renders a Voronoi diagram on the canvas.
- * @param ctx The 2D rendering context.
- * @param camera The camera defining the viewport math boundaries.
- * @param dataList Array of mapped point data structures.
- * @param color Stroke color.
- * @param width Canvas width in pixels.
- * @param height Canvas height in pixels.
- * @param ctx:CanvasRenderingContext2D
- * @param camera:Camera
- * @param dataList:any
- * @param color:string
- * @param width:number
- * @param height:number
+ * @brief Renders a Voronoi spatial partitioning diagram clipped to the visible viewport bounds.
+ * @param ctx 2D canvas rendering context.
+ * @param camera Active Camera viewport projection.
+ * @param dataList Point cloud array.
+ * @param color Cell edge stroke hex color string.
+ * @param width Logical canvas width in CSS pixels.
+ * @param height Logical canvas height in CSS pixels.
  */
 export function plotVoronoi(
   ctx: CanvasRenderingContext2D,
   camera: Camera,
-  dataList: any[],
+  dataList: unknown[],
   color: string,
   width: number,
-  height: number,
-) {
+  height: number
+): void {
   const pts = processPoints(dataList);
   if (pts.length < 4) return;
 
@@ -194,22 +215,22 @@ export function plotVoronoi(
 }
 
 /**
- * @brief Renders a Delaunay triangulation network on the canvas.
- * @param ctx The 2D rendering context.
- * @param camera The camera defining the viewport bounds.
- * @param dataList The target point geometry data.
- * @param color Stroke rendering color.
- * @param width View coordinate width.
- * @param height View coordinate height.
+ * @brief Renders a Delaunay triangulation mesh over a 2D point cloud.
+ * @param ctx 2D canvas rendering context.
+ * @param camera Active Camera viewport projection.
+ * @param dataList Point cloud array (requires at least 3 points).
+ * @param color Mesh triangle stroke hex color string.
+ * @param width Logical canvas width in CSS pixels.
+ * @param height Logical canvas height in CSS pixels.
  */
 export function plotDelaunay(
   ctx: CanvasRenderingContext2D,
   camera: Camera,
-  dataList: any[],
+  dataList: unknown[],
   color: string,
   width: number,
-  height: number,
-) {
+  height: number
+): void {
   const pts = processPoints(dataList);
   if (pts.length < 6) return;
 

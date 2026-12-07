@@ -1,52 +1,63 @@
 /**
  * @file theme.ts
- * @brief Application theme management store.
- * @details Handles toggling between light and dark modes, persisting the state to the DOM, and detecting the user's system preferences.
+ * @brief Application theme management store synchronized with DOM attributes and color-scheme metadata.
  */
 
 import { writable } from 'svelte/store';
 import { Logger } from '../utils/logger';
 
-/**
- * @type Theme
- * @brief Available aesthetic themes.
- */
+/** @brief Available application visual themes. */
 export type Theme = 'light' | 'dark';
 
 /**
- * @brief Factory function creating the theme store.
- * @returns An object containing subscribe, toggle, and init methods.
+ * @brief Applies the resolved theme to `document.documentElement` and `<meta name="color-scheme">`.
+ * @param targetTheme Active theme ('light' or 'dark').
  */
-function createThemeStore() {
-    const isDark = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const initialTheme: Theme = isDark ? 'dark' : 'light';
-    Logger.info('Theme', `Detected initial system theme preference: ${initialTheme}`);
-    
-    const { subscribe, update } = writable<Theme>(initialTheme);
-
-    return {
-        subscribe,
-        /**
-         * @brief Toggles the current application theme.
-         */
-        toggle: () => update(t => {
-            const newTheme = t === 'light' ? 'dark' : 'light';
-            Logger.info('Theme', `User toggled theme. Switching to: ${newTheme}`);
-            if (typeof document !== 'undefined') {
-                document.documentElement.setAttribute('data-theme', newTheme);
-            }
-            return newTheme;
-        }),
-        /**
-         * @brief Initializes the theme by applying the initial value to the DOM.
-         */
-        init: () => {
-            Logger.debug('Theme', 'Initializing theme in DOM.');
-            if (typeof document !== 'undefined') {
-                document.documentElement.setAttribute('data-theme', initialTheme);
-            }
-        }
-    };
+function applyThemeToDocument(targetTheme: Theme): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-theme', targetTheme);
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) {
+    meta.setAttribute('content', targetTheme);
+  }
 }
 
+/**
+ * @brief Creates the reactive theme store detecting system color scheme preferences.
+ * @returns Store exposing subscribe, toggle, and init methods.
+ */
+function createThemeStore() {
+  const isDark =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const initialTheme: Theme = isDark ? 'dark' : 'light';
+  Logger.info('Theme', `Detected initial system theme preference: ${initialTheme}`);
+
+  const { subscribe, update } = writable<Theme>(initialTheme);
+
+  return {
+    subscribe,
+    /**
+     * @brief Toggles the active theme between 'light' and 'dark' and updates DOM attributes.
+     */
+    toggle: (): void => {
+      update((t) => {
+        const newTheme: Theme = t === 'light' ? 'dark' : 'light';
+        Logger.info('Theme', `User toggled theme. Switching to: ${newTheme}`);
+        applyThemeToDocument(newTheme);
+        return newTheme;
+      });
+    },
+    /**
+     * @brief Applies the initial detected theme onto the DOM root element.
+     */
+    init: (): void => {
+      Logger.debug('Theme', 'Initializing theme in DOM.');
+      applyThemeToDocument(initialTheme);
+    },
+  };
+}
+
+/** @brief Global theme store singleton. */
 export const theme = createThemeStore();

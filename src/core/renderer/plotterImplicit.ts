@@ -1,47 +1,75 @@
-import type { Camera } from "./camera";
-import type { CompiledEquation } from "./plotter";
-
 /**
- * @brief Default marching squares resolution.
- * @details Pixels per cell. Lower values produce higher quality but are computationally much slower.
+ * @file plotterImplicit.ts
+ * @brief CPU fallback Marching Squares renderer for implicit curves/inequalities and POI root/intersection finder.
  */
+
+import type { CompiledEquation, EvaluationScope, Point2D, PointOfInterest } from '../types';
+import type { Camera } from './camera';
+
+/** @brief Pixel cell resolution used by the Marching Squares grid sampler. */
 const MS_RES = 4;
 
+/**
+ * @brief Evaluates whether a scalar residual satisfies an inequality relation.
+ * @param v Evaluated residual value.
+ * @param operator Relational operator ('>', '<', '>=', '<=').
+ * @returns True if v satisfies the inequality.
+ */
 function checkOperator(v: number, operator?: string): boolean {
-  if (isNaN(v)) return false;
-  if (operator === ">") return v > 0;
-  if (operator === "<") return v < 0;
-  if (operator === ">=") return v >= 0;
-  if (operator === "<=") return v <= 0;
+  if (Number.isNaN(v)) return false;
+  if (operator === '>') return v > 0;
+  if (operator === '<') return v < 0;
+  if (operator === '>=') return v >= 0;
+  if (operator === '<=') return v <= 0;
   return false;
 }
 
 /**
- * @brief Renders implicit equations and inequalities using the Marching Squares algorithm on the CPU.
+ * @brief Extracts the first scalar numeric value from a number, array, or MathJS Matrix.
+ * @param val Raw evaluation return value.
+ * @returns First numeric value.
+ */
+function extractScalar(val: unknown): number {
+  if (Array.isArray(val)) return Number(val[0]);
+  if (val && typeof (val as { toArray?: () => unknown[] }).toArray === 'function') {
+    return Number((val as { toArray: () => unknown[] }).toArray()[0]);
+  }
+  return Number(val);
+}
+
+/**
+ * @brief Renders implicit equations and inequalities on Canvas 2D using the Marching Squares algorithm.
+ * @param ctx 2D canvas rendering context.
+ * @param camera Active Camera viewport projection.
+ * @param fnImplicit Implicit residual evaluator F(x, y, scope).
+ * @param color Stroke and fill color hex string.
+ * @param width Logical canvas width in CSS pixels.
+ * @param height Logical canvas height in CSS pixels.
+ * @param scope Active variable scope.
+ * @param isInequality When true, shades the region satisfying `operator`.
+ * @param operator Relational operator string for inequalities.
  */
 export function plotMarchingSquares(
   ctx: CanvasRenderingContext2D,
   camera: Camera,
-  fnImplicit: (x: number, y: number, scope: any) => number,
+  fnImplicit: (x: number, y: number, scope: EvaluationScope) => number,
   color: string,
   width: number,
   height: number,
-  scope: any,
+  scope: EvaluationScope,
   isInequality: boolean,
-  operator?: string,
-) {
+  operator?: string
+): void {
   const res = MS_RES;
   const cols = Math.ceil(width / res) + 1;
   const rows = Math.ceil(height / res) + 1;
 
   const grid = new Float32Array(cols * rows);
-  const localScope = Object.create(scope);
+  const localScope = Object.create(scope) as EvaluationScope;
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const screenX = c * res;
-      const screenY = r * res;
-      const p = camera.screenToMath(screenX, screenY, width, height);
+      const p = camera.screenToMath(c * res, r * res, width, height);
       grid[r * cols + c] = fnImplicit(p.x, p.y, localScope);
     }
   }
@@ -65,7 +93,7 @@ export function plotMarchingSquares(
 
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
-  ctx.lineJoin = "round";
+  ctx.lineJoin = 'round';
   ctx.beginPath();
 
   for (let r = 0; r < rows - 1; r++) {
@@ -75,7 +103,9 @@ export function plotMarchingSquares(
       const v2 = grid[(r + 1) * cols + c + 1];
       const v3 = grid[(r + 1) * cols + c];
 
-      if (isNaN(v0) || isNaN(v1) || isNaN(v2) || isNaN(v3)) continue;
+      if (Number.isNaN(v0) || Number.isNaN(v1) || Number.isNaN(v2) || Number.isNaN(v3)) {
+        continue;
+      }
 
       let state = 0;
       if (v0 > 0) state |= 1;
@@ -86,7 +116,7 @@ export function plotMarchingSquares(
       if (state > 0 && state < 15) {
         const x0 = c * res;
         const y0 = r * res;
-        const pts: { x: number; y: number }[] = [];
+        const pts: Point2D[] = [];
 
         if ((state & 1) !== (state & 2) >> 1) {
           const t = v0 / (v0 - v1);
@@ -108,7 +138,7 @@ export function plotMarchingSquares(
         if (pts.length === 2) {
           ctx.moveTo(pts[0].x, pts[0].y);
           ctx.lineTo(pts[1].x, pts[1].y);
-        } else if (pts.length === 4) {
+        } else {
           ctx.moveTo(pts[0].x, pts[0].y);
           ctx.lineTo(pts[1].x, pts[1].y);
           ctx.moveTo(pts[2].x, pts[2].y);
@@ -121,7 +151,14 @@ export function plotMarchingSquares(
 }
 
 /**
- * @brief Computes and renders intersection points between explicit functions and the X-axis.
+ * @brief Identifies and draws Points of Interest (roots, mutual intersections, and Y-intercepts) for explicit curves.
+ * @param ctx 2D canvas rendering context.
+ * @param camera Active Camera viewport projection.
+ * @param eqs Active compiled equations to analyze.
+ * @param width Logical canvas width in CSS pixels.
+ * @param height Logical canvas height in CSS pixels.
+ * @param scope Variable scope for evaluation.
+ * @returns Array of discovered PointOfInterest entries.
  */
 export function findIntersections(
   ctx: CanvasRenderingContext2D,
@@ -129,22 +166,23 @@ export function findIntersections(
   eqs: CompiledEquation[],
   width: number,
   height: number,
-  scope: any,
-): { x: number; y: number; type: string }[] {
+  scope: EvaluationScope
+): PointOfInterest[] {
   const minMath = camera.screenToMath(0, height, width, height);
   const maxMath = camera.screenToMath(width, 0, width, height);
 
   const explicitFuncs = eqs
-    .filter((e) => e.type === "explicit" && e.fnExplicit)
+    .filter((e) => e.type === 'explicit' && e.fnExplicit)
     .map((e) => e.fnExplicit!);
 
-  const pois: { x: number; y: number; type: string }[] = [];
+  const pois: PointOfInterest[] = [];
   if (explicitFuncs.length === 0) return pois;
 
-  const allFuncs = [...explicitFuncs, (x: number) => 0];
+  const zeroFn = (): number => 0;
+  const allFuncs: ((x: number, s: EvaluationScope) => unknown)[] = [...explicitFuncs, zeroFn];
 
-  ctx.fillStyle = "#888";
-  ctx.strokeStyle = "#fff";
+  ctx.fillStyle = '#888';
+  ctx.strokeStyle = '#fff';
   ctx.lineWidth = 1;
 
   const segments = 100;
@@ -159,46 +197,30 @@ export function findIntersections(
         const x1 = minMath.x + s * dx;
         const x2 = minMath.x + (s + 1) * dx;
 
-        let y1_1: any = f1(x1, scope);
-        if (Array.isArray(y1_1) || y1_1?.toArray)
-          y1_1 = Array.isArray(y1_1) ? y1_1[0] : y1_1.toArray()[0];
-        let y2_1: any = f1(x2, scope);
-        if (Array.isArray(y2_1) || y2_1?.toArray)
-          y2_1 = Array.isArray(y2_1) ? y2_1[0] : y2_1.toArray()[0];
-        let y1_2: any = f2(x1, scope);
-        if (Array.isArray(y1_2) || y1_2?.toArray)
-          y1_2 = Array.isArray(y1_2) ? y1_2[0] : y1_2.toArray()[0];
-        let y2_2: any = f2(x2, scope);
-        if (Array.isArray(y2_2) || y2_2?.toArray)
-          y2_2 = Array.isArray(y2_2) ? y2_2[0] : y2_2.toArray()[0];
+        const y1_1 = extractScalar(f1(x1, scope));
+        const y2_1 = extractScalar(f1(x2, scope));
+        const y1_2 = extractScalar(f2(x1, scope));
+        const y2_2 = extractScalar(f2(x2, scope));
 
-        if (isNaN(y1_1) || isNaN(y2_1) || isNaN(y1_2) || isNaN(y2_2)) continue;
+        if (Number.isNaN(y1_1) || Number.isNaN(y2_1) || Number.isNaN(y1_2) || Number.isNaN(y2_2)) {
+          continue;
+        }
 
         const diff1 = y1_1 - y1_2;
         const diff2 = y2_1 - y2_2;
+        const denom = diff1 - diff2;
 
-        if (
-          diff1 * diff2 <= 0 &&
-          Math.abs(diff1 - diff2) < maxMath.y - minMath.y
-        ) {
-          const t = diff1 / (diff1 - diff2);
+        if (diff1 * diff2 <= 0 && denom !== 0 && Math.abs(denom) < maxMath.y - minMath.y) {
+          const t = diff1 / denom;
           const xRoot = x1 + t * dx;
-          const yRoot: any =
-            f1 === allFuncs[allFuncs.length - 1] ? 0 : f1(xRoot, scope);
+          const isZeroLine = f2 === zeroFn;
+          const val = isZeroLine ? 0 : extractScalar(f1(xRoot, scope));
 
-          if (!isNaN(yRoot)) {
-            const val =
-              Array.isArray(yRoot) || yRoot?.toArray
-                ? Array.isArray(yRoot)
-                  ? yRoot[0]
-                  : yRoot.toArray()[0]
-                : yRoot;
-
+          if (!Number.isNaN(val)) {
             pois.push({
               x: xRoot,
               y: val,
-              type:
-                f1 === allFuncs[allFuncs.length - 1] ? "root" : "intersection",
+              type: isZeroLine ? 'root' : 'intersection',
             });
 
             const p = camera.mathToScreen(xRoot, val, width, height);
@@ -214,25 +236,19 @@ export function findIntersections(
     }
   }
 
-  /**
-   * @brief Identify and plot Y-intercepts.
-   */
   for (const f of explicitFuncs) {
-    const yInt: any = f(0, scope);
-    if (yInt !== undefined && !isNaN(yInt)) {
-      const val =
-        Array.isArray(yInt) || yInt?.toArray
-          ? Array.isArray(yInt)
-            ? yInt[0]
-            : yInt.toArray()[0]
-          : yInt;
-      pois.push({ x: 0, y: val, type: "y-intercept" });
-      const p = camera.mathToScreen(0, val, width, height);
-      if (p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height) {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+    const rawY = f(0, scope);
+    if (rawY !== undefined) {
+      const val = extractScalar(rawY);
+      if (!Number.isNaN(val)) {
+        pois.push({ x: 0, y: val, type: 'y-intercept' });
+        const p = camera.mathToScreen(0, val, width, height);
+        if (p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     }
   }

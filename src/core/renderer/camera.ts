@@ -1,32 +1,37 @@
 /**
  * @file camera.ts
  * @brief Viewport projection and coordinate transformation system.
- * @details Handles the conversion matrices between absolute mathematical coordinate spaces and logical screen pixel coordinates.
+ * @details Converts coordinates between mathematical space (with optional 2x2 linear transforms) and logical CSS screen pixel coordinates.
  */
 
-import type { CameraState } from "../types";
-import { Logger } from "../../utils/logger";
+import type { CameraState, Point2D } from '../types';
 
 /**
- * @class Camera
- * @brief Manages spatial transformations for rendering contexts.
+ * @brief Manages spatial viewport projections and 2x2 linear coordinate transforms.
  */
 export class Camera {
-  /** @brief The current state configuration of the camera viewport. */
+  /** @brief Current viewport center (x, y) and pixel-per-unit zoom level. */
   state: CameraState = { x: 0, y: 0, zoom: 50 };
 
-  /** @brief Global linear transformation matrix. */
+  /** @brief Forward 2x2 linear transformation matrix applied before camera projection. */
   transform: number[][] = [
     [1, 0],
     [0, 1],
   ];
+
+  /** @brief Inverse 2x2 transformation matrix used when mapping screen coordinates back to math space. */
   invTransform: number[][] = [
     [1, 0],
     [0, 1],
   ];
 
-  setTransform(mat: number[][]) {
-    if (mat && mat.length === 2 && mat[0] && mat[0].length === 2) {
+  /**
+   * @brief Sets the active 2x2 global linear transformation matrix and precomputes its inverse.
+   * @note Falls back to the identity inverse when the matrix is singular (|det| <= 1e-10) or malformed.
+   * @param mat 2x2 transformation matrix [[a, b], [c, d]].
+   */
+  setTransform(mat: number[][]): void {
+    if (mat && mat.length === 2 && mat[0] && mat[0].length === 2 && mat[1] && mat[1].length === 2) {
       this.transform = mat;
       const det = mat[0][0] * mat[1][1] - mat[0][1] * mat[1][0];
       if (Math.abs(det) > 1e-10) {
@@ -53,19 +58,14 @@ export class Camera {
   }
 
   /**
-   * @brief Transforms mathematical coordinates to screen pixel coordinates.
-   * @param mathX:number The mathematical x-coordinate.
-   * @param mathY:number The mathematical y-coordinate.
-   * @param canvasWidth:number The current logical width of the rendering canvas.
-   * @param canvasHeight:number The current logical height of the rendering canvas.
-   * @returns A coordinate vector mapped to screen space.
+   * @brief Transforms mathematical coordinates into logical screen pixel coordinates.
+   * @param mathX Horizontal coordinate in mathematical space.
+   * @param mathY Vertical coordinate in mathematical space.
+   * @param canvasWidth Logical width of the rendering canvas in CSS pixels.
+   * @param canvasHeight Logical height of the rendering canvas in CSS pixels.
+   * @returns Screen pixel coordinate vector {x, y}.
    */
-  mathToScreen(
-    mathX: number,
-    mathY: number,
-    canvasWidth: number,
-    canvasHeight: number,
-  ): { x: number; y: number } {
+  mathToScreen(mathX: number, mathY: number, canvasWidth: number, canvasHeight: number): Point2D {
     const tx = this.transform[0][0] * mathX + this.transform[0][1] * mathY;
     const ty = this.transform[1][0] * mathX + this.transform[1][1] * mathY;
     const { x: cx, y: cy, zoom } = this.state;
@@ -76,23 +76,19 @@ export class Camera {
   }
 
   /**
-   * @brief Transforms screen pixel coordinates back into mathematical coordinates.
-   * @param screenX:number The physical x-coordinate on the screen canvas.
-   * @param screenY:number The physical y-coordinate on the screen canvas.
-   * @param canvasWidth:number The current logical width of the rendering canvas.
-   * @param canvasHeight:number The current logical height of the rendering canvas.
-   * @returns A coordinate vector mapped to the mathematical domain.
-   * @param screenX:number
-   * @param screenY:number
-   * @param canvasWidth:number
-   * @param canvasHeight:number
+   * @brief Transforms logical screen pixel coordinates back into mathematical space.
+   * @param screenX Horizontal coordinate on the canvas in CSS pixels.
+   * @param screenY Vertical coordinate on the canvas in CSS pixels.
+   * @param canvasWidth Logical width of the rendering canvas in CSS pixels.
+   * @param canvasHeight Logical height of the rendering canvas in CSS pixels.
+   * @returns Coordinate vector {x, y} mapped into un-transformed mathematical space.
    */
   screenToMath(
     screenX: number,
     screenY: number,
     canvasWidth: number,
-    canvasHeight: number,
-  ): { x: number; y: number } {
+    canvasHeight: number
+  ): Point2D {
     const { x: cx, y: cy, zoom } = this.state;
     const tx = cx + (screenX - canvasWidth / 2) / zoom;
     const ty = cy - (screenY - canvasHeight / 2) / zoom;

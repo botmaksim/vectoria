@@ -1,14 +1,21 @@
 node_modules
 dist
+public/mathlive-fonts
 .git
+.github
+.githooks
 .svelte-kit
 .env
+.env.*
+!.env.example
 
-# Build and Docs
+# Build, Docs, and Tests
 build
 docs
+tests
+coverage/
 CMakeLists.txt
 Doxyfile
 cmake-build-*
-
-coverage/
+doxygen.log
+*.md

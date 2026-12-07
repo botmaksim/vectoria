@@ -1,23 +1,26 @@
 PROJECT_NAME           = "Vectoria"
 OUTPUT_DIRECTORY       = docs
-INPUT                  = src README.md
-FILE_PATTERNS          = *.ts *.svelte *.js
+INPUT                  = src
+FILE_PATTERNS          = *.ts *.svelte
 RECURSIVE              = YES
-USE_MDFILE_AS_MAINPAGE = README.md
-EXTRACT_ALL            = YES
+EXTRACT_ALL            = NO
 OPTIMIZE_OUTPUT_JAVA   = YES
 EXTENSION_MAPPING      = ts=Javascript svelte=Javascript
+FILTER_PATTERNS        = *.ts="node scripts/doxygen-filter.mjs" *.svelte="node scripts/doxygen-filter.mjs"
 EXTRACT_PRIVATE        = YES
 EXTRACT_STATIC         = YES
 EXTRACT_LOCAL_CLASSES  = YES
 EXTRACT_LOCAL_METHODS  = YES
+JAVADOC_AUTOBRIEF      = NO
 GENERATE_LATEX         = NO
 GENERATE_HTML          = YES
 HTML_OUTPUT            = html
-WARN_IF_UNDOCUMENTED   = NO
-WARN_IF_DOC_ERROR      = NO
-WARN_NO_PARAMDOC       = NO
-WARNINGS               = NO
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_NO_PARAMDOC       = YES
+WARN_AS_ERROR          = YES
 QUIET                  = YES
 ENABLE_PREPROCESSING   = YES
 MACRO_EXPANSION        = YES
+HAVE_DOT               = YES

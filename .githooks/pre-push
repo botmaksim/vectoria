@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+set -eu
+
+echo "Running Vectoria pre-push verification (npm run ci)..."
+npm run ci

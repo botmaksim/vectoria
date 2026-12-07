@@ -1,176 +1,238 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { expressions, folders, activeTool } from '../../src/state/store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-
-// Helper to access the internal store for tests since it's an encapsulated factory
-const getExpressionsStore = () => get(expressions as any);
+import {
+  camera,
+  expressions,
+  folders,
+  persistWorkspaceState,
+  selectedExpressionId,
+  sliders,
+  tickerActive,
+} from '../../src/state/store';
 
 describe('Application Stores', () => {
-    beforeEach(() => {
-        // Reset stores before each test if possible
-        if ((expressions as any).set) {
-            (expressions as any).set([]);
-        }
-        if ((folders as any).set) {
-            (folders as any).set([]);
-        }
+  beforeEach(() => {
+    localStorage.clear();
+    expressions.set([]);
+    folders.set([]);
+    sliders.set({
+      a: {
+        name: 'a',
+        value: 2,
+        min: -10,
+        max: 10,
+        step: 0.1,
+        isPlaying: false,
+        animSpeed: 1,
+        animDir: 1,
+      },
+      b: {
+        name: 'b',
+        value: 1,
+        min: -10,
+        max: 10,
+        step: 0.1,
+        isPlaying: false,
+        animSpeed: 1,
+        animDir: 1,
+      },
+    });
+    selectedExpressionId.set(null);
+    tickerActive.set(false);
+    camera.set({ x: 0, y: 0, zoom: 50 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  describe('Expressions Store', () => {
+    it('adds math, text, table, and imported-data tables', () => {
+      expressions.addExpression('y = x^2', 'f1');
+      expressions.addTextExpression('Header note', 'f1');
+      expressions.addTable('f1');
+      expressions.addTableWithData([{ x: 1, y: 2 }]);
+
+      const list = get(expressions);
+      expect(list).toHaveLength(4);
+      expect(list[0]).toMatchObject({ type: 'math', text: 'y = x^2', folderId: 'f1' });
+      expect(list[1]).toMatchObject({ type: 'text', text: 'Header note', folderId: 'f1' });
+      expect(list[2]).toMatchObject({ type: 'table', xCol: 'x1', yCol: 'y1' });
+      expect(list[3]).toMatchObject({
+        type: 'table',
+        xCol: 'x2',
+        yCol: 'y2',
+        points: [
+          { x: 1, y: 2 },
+          { x: null, y: null },
+        ],
+      });
     });
 
-    describe('Expressions Store', () => {
-        it('should add a mathematical expression', () => {
-            expressions.addExpression('y = x^2');
-            const exprs = get(expressions as any);
-            expect(exprs.length).toBe(1);
-            expect(exprs[0].type).toBe('math');
-            expect(exprs[0].text).toBe('y = x^2');
-            expect(exprs[0].id).toBeDefined();
-            expect(exprs[0].visible).toBe(true);
-            expect(exprs[0].color).toBeDefined();
-        });
+    it('updates text, table points, visibility, styles, regression params, and substituted results', () => {
+      expressions.addTable();
+      expressions.addExpression('a');
+      const [tbl, expr] = get(expressions);
 
-        it('should add a text expression', () => {
-            expressions.addTextExpression('Note: This is a parabola');
-            const exprs = get(expressions as any);
-            expect(exprs.length).toBe(1);
-            expect(exprs[0].type).toBe('text');
-            expect(exprs[0].text).toBe('Note: This is a parabola');
-        });
+      expressions.updateText(expr.id, '2*a', '2a');
+      expect(get(expressions)[1].text).toBe('2*a');
 
-        it('should add a data table expression', () => {
-            expressions.addTable();
-            const exprs = get(expressions as any);
-            expect(exprs.length).toBe(1);
-            expect(exprs[0].type).toBe('table');
-            expect(exprs[0].points).toBeDefined();
-            expect(exprs[0].points.length).toBe(2);
-        });
+      // Middle row update keeps length; final non-empty row appends trailing blank row
+      expressions.updateTablePoint(tbl.id, 0, 5, 10);
+      expect(get(expressions)[0].points).toHaveLength(2);
+      expressions.updateTablePoint(tbl.id, 1, 6, 12);
+      expect(get(expressions)[0].points).toHaveLength(3);
+      // Ignores non-table expression IDs
+      expressions.updateTablePoint(expr.id, 0, 1, 1);
 
-        it('should update expression text safely without duplicating', () => {
-            expressions.addExpression('y = x');
-            let exprs = get(expressions as any);
-            const id = exprs[0].id;
+      expressions.toggleVisible(expr.id);
+      expect(get(expressions)[1].visible).toBe(false);
 
-            expressions.updateText(id, 'y = x^2', 'y = x^2');
-            exprs = get(expressions as any);
-            
-            expect(exprs.length).toBe(1); // Should not clone!
-            expect(exprs[0].text).toBe('y = x^2');
-        });
+      expressions.updateStyle(expr.id, {
+        color: '#ef4444',
+        lineWidth: 4,
+        lineStyle: 'dashed',
+        pointStyle: 'diamond',
+      });
+      expect(get(expressions)[1].color).toBe('#ef4444');
 
-        it('should update expression style safely', () => {
-            expressions.addExpression('y = x');
-            let exprs = get(expressions as any);
-            const id = exprs[0].id;
+      // Regression params deduplicate within 1e-4 and update on meaningful deltas
+      expressions.updateRegressionParams(expr.id, { m: 2.0 }, 0.99);
+      const refAfterFirst = get(expressions);
+      expressions.updateRegressionParams(expr.id, { m: 2.00001 }, 0.99001);
+      expect(get(expressions)[1]).toBe(refAfterFirst[1]);
 
-            expressions.updateStyle(id, { color: '#ff0000', visible: false, lineWidth: 5 });
-            exprs = get(expressions as any);
-            
-            expect(exprs.length).toBe(1);
-            expect(exprs[0].color).toBe('#ff0000');
-            expect(exprs[0].visible).toBe(false);
-            expect(exprs[0].lineWidth).toBe(5);
-        });
+      expressions.updateRegressionParams(expr.id, { m: 3.0 }, 0.99);
+      expect(get(expressions)[1].regressionParams?.m).toBe(3.0);
 
-        it('should remove an expression safely', () => {
-            expressions.addExpression('y = x');
-            expressions.addExpression('y = 2x');
-            let exprs = get(expressions as any);
-            expect(exprs.length).toBe(2);
-            
-            const idToRemove = exprs[0].id;
-            expressions.removeExpression(idToRemove);
-            
-            exprs = get(expressions as any);
-            expect(exprs.length).toBe(1);
-            expect(exprs[0].text).toBe('y = 2x');
-        });
+      expressions.updateRegressionParams(expr.id, { m: 3.0 }, 0.5);
+      expect(get(expressions)[1].regressionRSquared).toBe(0.5);
 
-        it('should move an expression to a different index', () => {
-            expressions.addExpression('A');
-            expressions.addExpression('B');
-            expressions.addExpression('C');
-            
-            let exprs = get(expressions as any);
-            expect(exprs.map((e: any) => e.text)).toEqual(['A', 'B', 'C']);
-
-            expressions.moveExpression(0, 2); // Move 'A' to end
-            
-            exprs = get(expressions as any);
-            expect(exprs.map((e: any) => e.text)).toEqual(['B', 'C', 'A']);
-        });
+      // Substituted result avoids redundant reference updates when unchanged
+      expressions.updateSubstitutedResult(expr.id, '= 4');
+      const refSub = get(expressions);
+      expressions.updateSubstitutedResult(expr.id, '= 4');
+      expect(get(expressions)).toBe(refSub);
+      expressions.updateSubstitutedResult(expr.id, '= 6');
+      expect(get(expressions)[1].substitutedResult).toBe('= 6');
     });
 
-    describe('Folders Store', () => {
-        it('should add a folder', () => {
-            folders.addFolder('My Folder');
-            const f = get(folders as any);
-            expect(f.length).toBe(1);
-            expect(f[0].title).toBe('My Folder');
-            expect(f[0].collapsed).toBe(false);
-        });
+    it('moves and removes expressions while guarding invalid indices', () => {
+      expressions.addExpression('one');
+      expressions.addExpression('two');
+      const [e1, e2] = get(expressions);
 
-        it('should remove a folder and its contents', () => {
-            folders.addFolder('My Folder');
-            const f = get(folders as any);
-            const folderId = f[0].id;
+      const beforeInvalid = get(expressions);
+      expressions.moveExpression(-1, 1);
+      expressions.moveExpression(0, 5);
+      expect(get(expressions)).toBe(beforeInvalid);
 
-            expressions.addExpression('y=x', folderId);
-            expressions.addExpression('y=2x');
+      expressions.moveExpression(0, 1);
+      expect(get(expressions).map((e) => e.id)).toEqual([e2.id, e1.id]);
 
-            let exprs = get(expressions as any);
-            expect(exprs.length).toBe(2);
+      expressions.removeExpression(e2.id);
+      expect(get(expressions)).toHaveLength(1);
+    });
+  });
 
-            folders.removeFolder(folderId);
-            
-            // Folder should be gone
-            expect(get(folders as any).length).toBe(0);
-            
-            // In the current implementation, deleting a folder does NOT delete expressions.
-            // Svelte handles orphan expressions by unlinking them or displaying them at the root.
-            exprs = get(expressions as any);
-            expect(exprs.length).toBe(2);
-        });
+  describe('Sliders Store', () => {
+    it('syncs variables, updates values/limits, toggles playback, and bounces animations', () => {
+      const refUnchanged = get(sliders);
+      sliders.syncVars(['a', 'b']);
+      expect(get(sliders)).toBe(refUnchanged);
 
-        it('should toggle folder collapse state', () => {
-            folders.addFolder('My Folder');
-            const folderId = get(folders as any)[0].id;
+      sliders.syncVars(['a', 'k']);
+      expect(get(sliders).b).toBeUndefined();
+      expect(get(sliders).k.value).toBe(1);
 
-            folders.toggleCollapse(folderId);
-            expect(get(folders as any)[0].collapsed).toBe(true);
+      sliders.updateValue('a', 9.9);
+      sliders.updateValue('missing', 1);
+      sliders.updateLimits('a', 0, 10, 0.5, 2);
+      sliders.updateLimits('missing', 0, 10, 0.5, 2);
+      expect(get(sliders).a).toMatchObject({
+        value: 9.9,
+        min: 0,
+        max: 10,
+        step: 0.5,
+        animSpeed: 2,
+      });
 
-            folders.toggleCollapse(folderId);
-            expect(get(folders as any)[0].collapsed).toBe(false);
-        });
+      // Not playing -> no update reference change
+      const beforeIdleTick = get(sliders);
+      sliders.tickAnimations(1);
+      expect(get(sliders)).toBe(beforeIdleTick);
+
+      sliders.togglePlay('a');
+      sliders.togglePlay('missing');
+      expect(get(sliders).a.isPlaying).toBe(true);
+
+      // Upper bound bounce flips direction to -1
+      sliders.tickAnimations(1);
+      expect(get(sliders).a.animDir).toBe(-1);
+      expect(get(sliders).a.value).toBeLessThanOrEqual(10);
+
+      // Lower bound bounce flips direction back to +1
+      sliders.updateValue('a', 0.1);
+      sliders.tickAnimations(1);
+      expect(get(sliders).a.animDir).toBe(1);
+      expect(get(sliders).a.value).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  describe('Folders & Persistence', () => {
+    it('creates, collapses, renames, and deletes folders', () => {
+      folders.addFolder('Geometry');
+      folders.addFolder();
+      const [f1] = get(folders);
+      expect(f1.title).toBe('Geometry');
+      expect(f1.collapsed).toBe(false);
+
+      folders.toggleCollapse(f1.id);
+      expect(get(folders)[0].collapsed).toBe(true);
+
+      folders.updateTitle(f1.id, 'Renamed');
+      expect(get(folders)[0].title).toBe('Renamed');
+
+      folders.removeFolder(f1.id);
+      expect(get(folders)).toHaveLength(1);
     });
 
-    describe('Advanced Store Actions', () => {
-        it('should add multiple tables with auto-incrementing variables', () => {
-            expressions.addTable(); // Will use x_1, y_1
-            expressions.addTable(); // Will use x_2, y_2
-            
-            const exprs = get(expressions as any);
-            expect(exprs.length).toBe(2);
-            expect(exprs[0].xCol).toBe('x1');
-            expect(exprs[0].yCol).toBe('y1');
-            expect(exprs[1].xCol).toBe('x2');
-            expect(exprs[1].yCol).toBe('y2');
-        });
+    it('persists state manually and via debounced subscription while catching storage failures', async () => {
+      vi.useFakeTimers();
+      expressions.addExpression('x^2');
+      await vi.advanceTimersByTimeAsync(600);
+      expect(localStorage.getItem('vectoria_expressions')).toContain('x^2');
 
-        it('should clear all expressions safely', () => {
-            expressions.addExpression('y=x');
-            expressions.addTable();
-            expect(get(expressions as any).length).toBe(2);
+      persistWorkspaceState();
+      expect(localStorage.getItem('vectoria_camera')).toContain('"zoom":50');
 
-            (expressions as any).set([]);
-            expect(get(expressions as any).length).toBe(0);
-        });
+      const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('Quota exceeded');
+      });
+      expect(() => persistWorkspaceState()).not.toThrow();
+      setSpy.mockRestore();
 
-        it('should rename folder', () => {
-            folders.addFolder('Initial');
-            const id = get(folders as any)[0].id;
-            
-            folders.updateTitle(id, 'Updated');
-            expect(get(folders as any)[0].title).toBe('Updated');
+      // Re-import module with malformed localStorage JSON and missing crypto.randomUUID
+      localStorage.setItem('vectoria_expressions', '{corrupt json');
+      const origCrypto = globalThis.crypto;
+      Object.defineProperty(globalThis, 'crypto', {
+        value: {},
+        configurable: true,
+      });
+      try {
+        vi.resetModules();
+        const freshStore = await import('../../src/state/store');
+        expect(get(freshStore.expressions).length).toBeGreaterThan(0);
+        freshStore.expressions.addExpression('fallbackId');
+        expect(get(freshStore.expressions).some((e) => e.id.startsWith('id_'))).toBe(true);
+      } finally {
+        Object.defineProperty(globalThis, 'crypto', {
+          value: origCrypto,
+          configurable: true,
         });
+        vi.resetModules();
+      }
     });
+  });
 });

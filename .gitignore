@@ -25,9 +25,13 @@ dist-ssr
 
 # Build and Docs
 build/
-docs/
+docs/html/
 cmake-build-*/
+doxygen.log
 
 # Temp
 coverage/
+.eslintcache
+.env
+.env.*.local
 
